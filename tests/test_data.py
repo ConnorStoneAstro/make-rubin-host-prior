@@ -1699,6 +1699,108 @@ def test_the_pool_also_applies_the_cut(tmp_path):
         ds.close()
 
 
+def _noisy_rows(shard_dir, every=4, factor=10.0):
+    """Give every ``every``-th shard row ``factor`` times the largest sky noise
+    in the set.  Returns those rows and a limit that separates them."""
+    import h5py
+
+    paths = sorted(Path(shard_dir).glob("*.h5"))
+    top = 0.0
+    for path in paths:
+        with h5py.File(path, "r") as f:
+            top = max(top, float(f["meta"]["sky_noise"][:].max()))
+    noisy, base = [], 0
+    for path in paths:
+        with h5py.File(path, "r+") as f:
+            v = f["meta"]["sky_noise"][:]
+            v[::every] = factor * top
+            f["meta"]["sky_noise"][:] = v
+            noisy += [base + i for i in range(0, len(v), every)]
+            base += len(v)
+    return set(noisy), 2.0 * top
+
+
+def test_the_loader_cuts_on_sky_noise(tmp_path):
+    """A set is not one depth, and the sky sits at a floor set by each cutout's
+    own noise -- so the shallow end of a set is a different sky level, and
+    ``patch.max_sky_noise`` is what leaves it out."""
+    import h5py
+
+    d = tmp_path / "out" / "shards"
+    d.mkdir(parents=True)
+    write_synthetic_shards(d, n_patches=32, native_size=72, patches_per_shard=16,
+                           seed=0)
+    noisy, limit = _noisy_rows(d)
+    ss = ShardSet.from_dir(d)
+    everything = set(range(len(ss)))
+
+    def rows(**patch):
+        return set(usable_rows(ss, Config(patch=PatchConfig(
+            native_size=72, out_size=24, pool_factor=3, **patch))).tolist())
+
+    assert rows(max_sky_noise=None) == everything
+    assert rows(max_sky_noise=limit) == everything - noisy
+    # At the value itself a stamp is kept: the limit is the largest allowed.
+    top = float(np.max(np.asarray(ss.meta["sky_noise"])))
+    assert rows(max_sky_noise=top) == everything
+    # Switching the no-data cut off does not take this one with it.
+    assert rows(max_sky_noise=limit, max_no_data=-1.0) == everything - noisy
+
+    with pytest.raises(ValueError, match="max_sky_noise"):
+        PatchConfig(max_sky_noise=0.0)
+
+    # A stamp with no measured noise has nothing to set its floor by.
+    with h5py.File(sorted(d.glob("*.h5"))[0], "r+") as f:
+        v = f["meta"]["sky_noise"][:]
+        v[1] = np.nan
+        f["meta"]["sky_noise"][:] = v
+    ss = ShardSet.from_dir(d)
+    assert rows(max_sky_noise=limit) == everything - noisy - {1}
+
+
+def test_the_pool_serves_only_what_the_dataset_presents(tmp_path):
+    """Every cut, not just the no-data one.  The pool once kept its own
+    no-data filter and knew nothing of the rest, so a set too large to cache
+    was trained on the stamps the saturation cut had removed -- while the
+    startup line counted them as held back."""
+    d = tmp_path / "out" / "shards"
+    d.mkdir(parents=True)
+    write_synthetic_shards(d, n_patches=64, native_size=72, patches_per_shard=16,
+                           seed=0)
+    noisy, limit = _noisy_rows(d, every=4)
+    ss = ShardSet.from_dir(d)
+    starred = set(range(1, len(ss), 8))
+    _manifest_beside(d, ss, [0.002 if i in starred else 0.0
+                             for i in range(len(ss))])
+    config = Config(energy=TINY_ENERGY,
+                    patch=PatchConfig(native_size=72, out_size=24, pool_factor=3,
+                                      max_sky_noise=limit,
+                                      max_frac_saturated=0.001))
+    config.transform.softening = 5.0
+    config.transform.pooled_noise_ratio = 1.0
+
+    ds = PatchDataset.from_shards(
+        ss, config, LogFluxTransform.from_config(config.transform),
+        max_in_memory_gb=1e-9, pool_shards=4, pool_refill_every=10**6)
+    try:
+        kept = set(range(len(ss))) - noisy - starred
+        assert set(ds._rows.tolist()) == kept
+        pool = ds.pool()
+        assert pool.resident_rows == len(kept)      # all four shards resident
+        whole = ss.load("image")
+        rng = np.random.default_rng(0)
+        served = set()
+        for _ in range(40):
+            stamps, noise = pool.draw(rng, 8)
+            assert np.all(noise <= limit)
+            for a in stamps:
+                served.add(int(np.argmin(np.abs(whole - a).sum(axis=(1, 2)))))
+        assert served <= kept, sorted(served - kept)
+        assert len(served) > len(kept) // 2
+    finally:
+        ds.close()
+
+
 def test_shards_without_the_column_are_refused_rather_than_passed(tmp_path):
     """An older schema fills a missing column with -1.  Treating that as a pass
     would make the cut silently do nothing, which is the opposite of the point."""

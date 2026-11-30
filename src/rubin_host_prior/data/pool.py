@@ -114,7 +114,7 @@ class ShardPool:
         refill_every: int = 64,
         seed: int = 0,
         key: str = "image",
-        max_no_data: float = 0.0,
+        rows: np.ndarray | None = None,
     ):
         n_files = len(shards.paths)
         if n_resident < 1 or refill_every < 1:
@@ -124,12 +124,13 @@ class ShardPool:
             )
         self.shards = shards
         self.key = key
-        #: The no-data cut, applied here as well as in ``PatchDataset``.  The
-        #: pool holds whole shards and draws rows out of them, so it never sees
-        #: the dataset's index map and has to do its own filtering or it would
-        #: quietly serve the rows the dataset thinks it removed.  Negative
-        #: disables it.
-        self.max_no_data = max_no_data
+        #: The global shard rows that may be drawn: ``PatchDataset``'s own
+        #: index map, so the pool serves exactly what the dataset presents.
+        #: The pool holds whole shards and draws rows out of them, so without
+        #: this it would quietly serve the rows the dataset thinks it removed
+        #: -- and did, for every cut but the no-data one, while it kept a
+        #: filter of its own.  None is every row.
+        self.rows = None if rows is None else np.sort(np.asarray(rows, dtype=np.int64))
         #: Clamped rather than refused: a set with fewer shards than the pool
         #: wants is simply held whole, which is the right answer for it.
         self.n_resident = min(n_resident, n_files)
@@ -187,15 +188,15 @@ class ShardPool:
             out = np.empty(d.shape, dtype=d.dtype)
             d.read_direct(out)
             noise = np.asarray(f["meta"]["sky_noise"][:], dtype=np.float32)
-            frac = np.asarray(f["meta"]["frac_no_data"][:], dtype=np.float32)
-        return out, noise, self._keep(frac)
+        return out, noise, self._keep(i, len(out))
 
-    def _keep(self, frac: np.ndarray) -> np.ndarray:
-        """Row indices within one shard that survive the no-data cut."""
-        if self.max_no_data < 0:
-            return np.arange(len(frac))
-        return np.flatnonzero(np.isfinite(frac) & (frac >= 0)
-                              & (frac <= self.max_no_data))
+    def _keep(self, i: int, n: int) -> np.ndarray:
+        """Row indices within shard ``i`` that survive the loader's cuts."""
+        if self.rows is None:
+            return np.arange(n)
+        lo, hi = self.shards.offsets[i], self.shards.offsets[i + 1]
+        a, b = np.searchsorted(self.rows, (lo, hi))
+        return self.rows[a:b] - lo
 
     def _read_ahead(self) -> None:
         """Keep exactly one shard staged.  The queue's size of 1 is the throttle."""
@@ -229,7 +230,7 @@ class ShardPool:
 
     @property
     def resident_rows(self) -> int:
-        """Rows available to draw, i.e. after the no-data cut."""
+        """Rows available to draw, i.e. after the loader's cuts."""
         return sum(len(k) for k in self._slot_keep)
 
     @property

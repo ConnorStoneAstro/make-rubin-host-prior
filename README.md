@@ -200,6 +200,22 @@ map, and 1/4), so a mended streak is not a band of noiseless sky.
 `patch.max_frac_interpolated` is 1% so that a mended streak (0.7% of the
 stamp) is kept.
 
+The deep tiles are not one depth. They are three fields: EDF-N and EDF-S at
+0.7 nJy of sky noise in their cores, EDF-F (Fornax) at 1.7 throughout, and the
+edges of all three ramping up to 5 where only a few exposures reach. The
+transform puts each cutout's sky at a floor set by its own noise, so a shallow
+cutout's sky sits higher in `x` across the whole frame (0.6-0.9 for Fornax,
+1.8 at the far edge). `patch.max_sky_noise` is the loader's cut on it, in nJy
+per native pixel; it has no default, because the number is a survey's:
+
+```bash
+python scripts/prepare_config.py --shards data/euclid_hosts_deep/shards \
+    --out data/euclid_hosts_deep/config.json --pool-factor 1 --max-sky-noise 2.5
+```
+
+At 2.5 that takes the edges and keeps Fornax. The "local sky noise" panel of
+`hosts.png` shows where a set's own break is.
+
 The loader reads the result unchanged with `patch.pool_factor: 1`. The band is
 `vis`, the last entry of `BANDS`. `euclid/quality.py` has the flag dictionary
 and what each plane looks like on a mosaic; `summary.json` reports percentiles

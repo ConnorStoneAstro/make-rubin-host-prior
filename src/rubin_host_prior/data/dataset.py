@@ -108,11 +108,13 @@ def manifest_fractions(shards: ShardSet, columns: list[str]) -> dict[str, np.nda
 def usable_rows(shards: ShardSet, config: Config) -> np.ndarray:
     """Shard rows that survive the loader's cuts.
 
-    Always ``frac_no_data <= max_no_data``, from the shards' own column; and,
-    when ``patch.max_frac_saturated`` or ``patch.max_frac_interpolated`` is
-    set, the matching fraction read from ``manifest.parquet``.  All of them
-    are loader cuts rather than extraction ones, so a set collected under a
-    looser gate can be tightened without re-extracting it.
+    ``frac_no_data <= max_no_data`` and, when ``patch.max_sky_noise`` is set,
+    ``sky_noise`` under it, both from the shards' own columns; and, when
+    ``patch.max_frac_saturated`` or ``patch.max_frac_interpolated`` is set,
+    the matching fraction read from ``manifest.parquet``.  All of them are
+    loader cuts rather than extraction ones, so a set collected under a
+    looser gate can be tightened without re-extracting it.  Each is
+    independent: switching one off leaves the others on.
 
     **The metadata is the only honest handle on these.**  A no-data pixel in
     DP2 carries no sentinel -- measured across 1093 flagged stamps, not one is
@@ -134,20 +136,27 @@ def usable_rows(shards: ShardSet, config: Config) -> np.ndarray:
     not in the shards -- hence the join rather than a column read.
     """
     frac = np.asarray(shards.meta["frac_no_data"], dtype=float)
-    if config.patch.max_no_data < 0:
-        return np.arange(len(frac))
-    # -1 is the fill for a column an older shard schema never wrote.  Treated
-    # as unknown rather than as a pass: the point of this cut is exactness, and
-    # a silent pass would be the opposite.
-    unknown = ~np.isfinite(frac) | (frac < 0)
-    if unknown.any():
-        raise ValueError(
-            f"{int(unknown.sum())} of {len(frac)} shard rows carry no "
-            f"frac_no_data, so the no-data cut cannot be applied to them. "
-            f"These shards predate the column: re-extract them, or set "
-            f"patch.max_no_data below zero to disable the cut."
-        )
-    keep = frac <= config.patch.max_no_data
+    keep = np.ones(len(frac), dtype=bool)
+    if config.patch.max_no_data >= 0:
+        # -1 is the fill for a column an older shard schema never wrote.
+        # Treated as unknown rather than as a pass: the point of this cut is
+        # exactness, and a silent pass would be the opposite.
+        unknown = ~np.isfinite(frac) | (frac < 0)
+        if unknown.any():
+            raise ValueError(
+                f"{int(unknown.sum())} of {len(frac)} shard rows carry no "
+                f"frac_no_data, so the no-data cut cannot be applied to them. "
+                f"These shards predate the column: re-extract them, or set "
+                f"patch.max_no_data below zero to disable the cut."
+            )
+        keep = frac <= config.patch.max_no_data
+
+    if config.patch.max_sky_noise is not None:
+        # A stamp with no measured noise fails the comparison and is cut: the
+        # floor and the sky blend are both set by this number, so there is
+        # nothing to show it with.
+        noise = np.asarray(shards.meta["sky_noise"], dtype=float)
+        keep &= noise <= config.patch.max_sky_noise
 
     # The manifest cuts, if any are set.  Read together so a set with both
     # limits on costs one parquet read rather than two.
@@ -305,7 +314,8 @@ class PatchDataset:
     def n_rejected(self) -> int:
         """Shard rows the loader's cuts removed.  Reported, never silent.
 
-        All of them together -- no-data, saturation, interpolation -- since
+        All of them together -- no-data, sky noise, saturation,
+        interpolation -- since
         what matters to a training run is how many stamps it is not seeing.
         ``usable_rows`` is where they are applied separately.
         """
@@ -530,7 +540,7 @@ class PatchDataset:
                 n_resident=self.pool_shards,
                 refill_every=self.pool_refill_every,
                 seed=self.config.train.seed,
-                max_no_data=self.config.patch.max_no_data,
+                rows=self._rows,
             )
         return self._shard_pool
 

@@ -104,6 +104,10 @@ def parser() -> argparse.ArgumentParser:
                         "own value")
     p.add_argument("--pool-factor", type=int, default=None,
                    help="omit to use the config's own value")
+    p.add_argument("--max-sky-noise", type=float, default=None,
+                   help="largest sky noise a cutout may have and still be "
+                        "shown, nJy per native pixel (patch.max_sky_noise). "
+                        "Omit to use the config's own value (null: no cut)")
     p.add_argument("--out-size", type=int, default=None,
                    help="pooled training patch size; omit to use the config's "
                         "own value. nominal_crop follows as out_size x "
@@ -158,6 +162,8 @@ def main() -> None:
         config.patch.pool_factor = args.pool_factor
     if args.out_size is not None:
         config.patch.out_size = args.out_size
+    if args.max_sky_noise is not None:
+        config.patch.max_sky_noise = args.max_sky_noise
     if args.softening_sigma is not None:
         config.transform.softening_sigma = args.softening_sigma
     if args.min_shift_native is not None:

@@ -708,6 +708,20 @@ class PatchConfig:
     #: over 1% itself (``max_ghost_fill``).
     max_frac_saturated: float | None = 8e-5
     max_frac_interpolated: float | None = 0.01
+    #: The largest ``sky_noise`` a cutout may have and still be shown, in nJy
+    #: per native pixel; None is no cut.  None here because the number is a
+    #: survey's and this file is every survey's: 2.5 nJy keeps most of a
+    #: Euclid deep set and no Rubin stamp at all.
+    #:
+    #: It exists because a set is not one depth, and the sky sits at ``c =
+    #: floor_sigma * sky_noise`` per cutout -- so a shallow cutout's sky is
+    #: higher in ``x`` by about the log of the noise ratio, everywhere in the
+    #: frame.  Euclid's "deep" tiles are three fields: EDF-N and EDF-S at
+    #: 0.7 nJy in their cores, EDF-F (Fornax) at 1.7 throughout, and the edges
+    #: of all three ramping up to 5 where a handful of exposures reach
+    #: (RMS map at nine points in each of 90 tiles).  At 2.5 the cut takes the
+    #: edges and leaves Fornax, whose sky sits 0.6-0.9 above the others'.
+    max_sky_noise: float | None = None
     native_size: int = 512  # pixels cut from the coadd
     out_size: int = 128  # the training grid, in pooled pixels
     pool_factor: int = 2
@@ -750,6 +764,10 @@ class PatchConfig:
                 f"native_size ({self.native_size}) must be >= nominal_crop "
                 f"({self.out_size} * {self.pool_factor} = {self.nominal_crop})"
             )
+        if self.max_sky_noise is not None and not self.max_sky_noise > 0:
+            raise ValueError(
+                f"max_sky_noise must be > 0 nJy, or None for no cut; got "
+                f"{self.max_sky_noise}")
         lo, hi = self.shift_bounds_native
         if self.min_shift_native < 0:
             raise ValueError(f"min_shift_native must be >= 0, got {self.min_shift_native}")

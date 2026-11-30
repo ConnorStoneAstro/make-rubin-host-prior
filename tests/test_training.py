@@ -336,7 +336,8 @@ def test_no_script_decides_a_config_value_for_itself():
     written as a string literal is a test of the file's formatting.
     """
     must_defer = {
-        "prepare_config.py": ("softening_sigma", "pool_factor", "out_size"),
+        "prepare_config.py": ("softening_sigma", "pool_factor", "out_size",
+                              "max_sky_noise"),
         "train.py": ("steps", "batch_size", "lr", "n_layers", "out_sizes",
                      "n_checkpoints", "n_samples", "eval_every", "eval_size"),
         "sample.py": ("n", "size", "steps"),
