@@ -24,12 +24,27 @@ on the host, as delivered:
 * **Correlated noise.**  The mosaics are resampled bilinearly
   (``RESAMPT1``), so neighbouring pixels correlate at about 0.3; see
   ``euclid.quality`` for what that does to ``sky_noise``.
-* **Small holes filled.**  The one edit made to pixels; ``euclid.quality``.
+* **Two kinds of pixel replaced**: cosmic-ray holes, and the dark part of a
+  crosstalk ghost, each by the mean of its neighbours plus a draw of sky
+  noise.  The only edits made to pixels; ``euclid.quality``.  The draw is
+  seeded by ``run.seed`` and the host's id, so a host's stamp is the same
+  whatever was walked before it.
 
 **The shard columns that are Rubin's.**  ``tract`` holds the tile index and
 ``x0``/``y0`` the stamp origin in that tile's 0-based pixels, so a stamp still
 maps back to the sky.  ``patch`` and the cell and visit columns have no
 counterpart and are left at the writer's fill.
+
+**Splitting a campaign across jobs.**  ``part=(k, n)`` walks the tiles at
+positions ``k, k+n, k+2n, ...`` of the shuffled order, takes ``n_stamps / n``
+as its share, and writes to ``<out>/parts/k``; ``scripts/merge_parts.py``
+puts the parts together.  Whole tiles, because the tile is the unit of cost.
+The manifest is written when a run ends, so a single job that dies on its
+last tile leaves shards nothing can read; split, it costs that part, which
+can be run again by itself.  Parts cannot see each other's hosts and do not
+need to: the catalogue gives each object to one tile (470 hosts over seven
+adjacent deep tiles, none within an arcsecond of another tile's), so the
+duplicate check is a guard inside a part and nothing more.
 
 Nothing here falls back.  A file whose length is not what its header says, a
 flag bit the dictionary does not name, a WCS that does not round-trip, a first
@@ -185,16 +200,29 @@ def _new(ra, dec, seen_ra, seen_dec, radius_arcsec: float) -> np.ndarray:
     return keep
 
 
-def extract_patches(config: EuclidExtractionConfig, session=None) -> dict:
+def output_dir(config: EuclidExtractionConfig,
+               part: tuple[int, int] | None = None) -> Path:
+    """Where a run writes: ``out``, or ``out/parts/k`` for part ``k``."""
+    return Path(config.out) if part is None else (
+        Path(config.out) / "parts" / str(part[0]))
+
+
+def extract_patches(config: EuclidExtractionConfig, session=None,
+                    part: tuple[int, int] | None = None) -> dict:
     """Walk tiles until ``run.n_stamps`` cutouts are written.
 
     Every attempt goes into the manifest, rejections included, with the reason
     and the diagnostics; those statistics are the selection function.
+
+    ``part=(k, n)`` runs one of ``n`` jobs of a campaign; the module docstring
+    says what a part takes and where it writes.
     """
     import pandas as pd
 
+    if part is not None and not 0 <= part[0] < part[1]:
+        raise ValueError(f"part must be (k, n) with 0 <= k < n, got {part}")
     rng = np.random.default_rng(config.run.seed)
-    out_dir = Path(config.out)
+    out_dir = output_dir(config, part)
     out_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = config.tiles.resolved_cache_dir()
     session = session or archive.new_session()
@@ -205,6 +233,20 @@ def extract_patches(config: EuclidExtractionConfig, session=None) -> dict:
 
     with clock("tile table"):
         tiles = choose_tiles(config, archive.tile_table(config.survey, session), rng)
+    if part is not None:
+        index, n_parts = part
+        n_all = len(tiles)
+        tiles = tiles.iloc[index::n_parts].reset_index(drop=True)
+        if not len(tiles):
+            raise RuntimeError(
+                f"part {index} of {n_parts} got no tiles: there are only "
+                f"{n_all} to walk, so asking for more parts than that leaves "
+                f"some with nothing to do.")
+        if n_stamps is not None:
+            # n_stamps is the campaign's total: a part takes its share.
+            n_stamps = -(-n_stamps // n_parts)
+        log.info("part %d of %d: %d of %d tiles, %s cutouts", index, n_parts,
+                 len(tiles), n_all, n_stamps if n_stamps is not None else "all")
     log.info("%d %s-survey tile(s) to draw from; mosaics go to %s",
              len(tiles), config.survey, cache_dir)
 
@@ -244,13 +286,17 @@ def extract_patches(config: EuclidExtractionConfig, session=None) -> dict:
         entry.update(zero_point=tile.zero_point, unit=tile.unit)
         try:
             n_walked = 0
-            for _, host in hosts.iterrows():
+            # Column by column, not ``iterrows``: a row of mixed integers
+            # and floats comes back as float64, and an ``object_id`` of 6e17
+            # is then rounded to the nearest 128.
+            for hid, ra, dec in zip(
+                    hosts["object_id"].to_numpy(dtype=np.int64).tolist(),
+                    hosts["right_ascension"].to_numpy(dtype=float).tolist(),
+                    hosts["declination"].to_numpy(dtype=float).tolist()):
                 if n_stamps is not None and n_accepted >= n_stamps:
                     break
                 n_walked += 1
                 n_tried += 1
-                hid = int(host["object_id"])
-                ra, dec = float(host["right_ascension"]), float(host["declination"])
                 seen_ra.append(ra)
                 seen_dec.append(dec)
                 rec = {"host_id": hid, "band": BAND, "tile_index": tile_index}
@@ -276,7 +322,10 @@ def extract_patches(config: EuclidExtractionConfig, session=None) -> dict:
                 image, rms, flags, (y0, x0) = cut
 
                 with clock("gate"):
-                    image, reasons, diag = gate(image, rms, flags, **gate_kwargs)
+                    image, reasons, diag = gate(
+                        image, rms, flags, **gate_kwargs,
+                        rng=np.random.default_rng(
+                            (config.run.seed, hid % 2 ** 64)))
                 rec.update({f"diag_{k}": v for k, v in diag.items()})
 
                 # A pixel convention the wrong way round does not raise: it
@@ -314,6 +363,9 @@ def extract_patches(config: EuclidExtractionConfig, session=None) -> dict:
                             "pixel_origin": "tile",
                             "background_restored": 0,
                             "holes_filled_up_to": gate_kwargs["fill_holes_up_to"],
+                            "ghosts_filled": int(
+                                gate_kwargs["ghost_fill_sigma"] is not None),
+                            "filled_pixels_have_noise": 1,
                             "vis_flags": VIS_FLAGS,
                         },
                     )
@@ -361,10 +413,13 @@ def extract_patches(config: EuclidExtractionConfig, session=None) -> dict:
     # are the ones this gate has.
     summary["diagnostic_percentiles"] = _percentiles(records)
     acf_result = acf.result()
+    accepted = [r for r in records if r.get("status") == "accepted"]
     summary.update(
         release="Euclid DR1",
         survey=config.survey,
         counts={
+            "part": list(part) if part else None,
+            # A part's own tiles, so that the parts add up to the campaign's.
             "tiles_available": len(tiles),
             "tiles_queried": len(tile_log),
             "tiles_downloaded": sum(1 for t in tile_log if t["hosts"]),
@@ -375,6 +430,11 @@ def extract_patches(config: EuclidExtractionConfig, session=None) -> dict:
             "stamps_accepted": n_accepted,
             "stamps_rejected": summary.pop("n_rejected"),
             "stamps_requested": n_stamps,
+            # Of the stamps written: how many had pixels replaced, and why.
+            "stamps_with_holes_filled": sum(
+                r["diag_n_filled"] > 0 for r in accepted),
+            "stamps_with_a_ghost_filled": sum(
+                r["diag_n_ghost_filled"] > 0 for r in accepted),
             "shards_written": len(paths),
         },
         tiles=tile_log,
@@ -382,8 +442,7 @@ def extract_patches(config: EuclidExtractionConfig, session=None) -> dict:
         shards=[str(p) for p in paths],
         dataset_type=DATASET_TYPE,
         vis_flags=VIS_FLAGS,
-        sky_noise_njy=_distribution(
-            r["diag_sky_noise"] for r in records if r.get("status") == "accepted"),
+        sky_noise_njy=_distribution(r["diag_sky_noise"] for r in accepted),
         correlation_length_native_flux_px=acf_result["xi"],
         correlation_length_noise_fraction=acf_result["noise_fraction"],
         correlation_length_n_patches=acf_result["n_patches"],
@@ -424,6 +483,11 @@ def describe_summary(summary: dict) -> str:
         f"({c.get('hosts_too_near_the_tile_edge', 0)} too near a tile edge); "
         f"{c.get('hosts_dropped_as_duplicates', 0)} duplicates dropped",
     ]
+    if c.get("stamps_accepted"):
+        lines.append(
+            f"  of those written, {c.get('stamps_with_holes_filled', 0)} had "
+            f"cosmic-ray holes filled and "
+            f"{c.get('stamps_with_a_ghost_filled', 0)} a crosstalk streak")
     reasons = summary.get("rejection_counts") or {}
     if reasons:
         lines.append("  most common reasons: "

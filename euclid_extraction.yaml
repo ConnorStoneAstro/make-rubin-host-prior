@@ -62,32 +62,39 @@ hosts:
 # Which stamps survive, given the pixels.  Plane names are ESA's VIS flag
 # names; euclid/quality.py has the list and what each looks like on a mosaic.
 #
-# SAT and OVRCOL are the saturated-star cut.  On a 384 px block a 12 mag star
-# sets SAT on 2.1%, a 14 mag star on 0.35%, and a 17.5 mag star -- which looks
-# like a star and nothing worse -- on none.  0.0005 of a 512 px stamp is 131
-# pixels.
+# A saturated star is a no-data hole whose pixels carry SAT: every exposure
+# saturated there.  It is never filled and max_saturated_core gates it.  The
+# SAT plane by itself is not a star cut and should not go under the plane
+# tolerances: the mosaic's flags are the OR over its exposures, so SAT and
+# OVRCOL are mostly cosmic rays that saturated in one exposure (0.02-0.15% of
+# every wide stamp, 0.3-2% of every deep one), and COSMIC is on 14-30% (wide)
+# or 76-98% (deep).  STARSIGNAL (the halo and spikes of every Gaia star) can
+# go there to cut on how much of a stamp a star owns; it is recorded either way.
 #
-# Do not put COSMIC here: the mosaic's flags are the OR over its exposures, so
-# it is set on 14-30% of every stamp and marks nothing wrong with the stack.
-# STARSIGNAL (the halo and spikes of every Gaia star) can go here to cut on
-# how much of a stamp a star owns; it is recorded either way.
-#
-# Small no-data holes -- lone pixels that took a cosmic ray in every exposure,
-# about two per stamp -- are filled from their neighbours.  What is left is the
-# core of a saturated star, so max_no_data: 0 means "no saturated core".
+# Two things are mended instead of rejected, each pixel becoming a weighted
+# mean of the valid pixels around it plus a draw of sky noise (seeded by
+# run.seed and the host's id):
+#   - other no-data holes, which are cosmic rays in every exposure that covered
+#     the pixel: lone pixels, and clusters of 3-31 px holes where the dithers
+#     leave one exposure deep;
+#   - the dark part of a crosstalk ghost (SATXTALKGHOST): a thin negative line
+#     with nothing bright near it, in about one wide stamp in fifty.
+# diag_frac_INTERPOLATED in the manifest is the fraction replaced, both kinds.
 patches:
+  # Fractions of the stamp, by VIS flag name.  Only GHOST: the mosaic's flags
+  # are the OR over every exposure, so SAT and OVRCOL count cosmic rays, not
+  # stars (euclid/quality.py has the measurements).
   max_plane_fraction:
-    SAT: 0.0005
-    OVRCOL: 0.0005
     GHOST: 0.01
   max_inner_plane_fraction:
-    SAT: 0.0
-    OVRCOL: 0.0
     GHOST: 0.0
   inner_fraction: 0.34
-  fill_holes_up_to: 4
+  max_saturated_core: 0.0   # a no-data hole flagged SAT: a saturated star
+  fill_holes_up_to: 40      # other holes (cosmic rays) up to this many px are filled
   max_no_data: 0.0
   max_inner_no_data: 0.0
+  ghost_fill_sigma: 1.5     # fill the dark part of a crosstalk ghost; null leaves it
+  max_ghost_fill: 0.01      # more of the stamp than this rejects it; 0.0 rejects any
   max_variance_step: null
   min_centre_sigma: 2.0
-  max_peaks: null        # the peak counter does not transfer to 0.1" pixels
+  max_peaks: null           # the peak counter does not transfer to 0.1" pixels

@@ -693,12 +693,21 @@ class PatchConfig:
     #: targeted plane of the two: it marks the star, where ``INTERPOLATED``
     #: also covers benign repairs elsewhere in the frame.
     #:
-    #: Set at the 5 px disc itself -- ``pi * 2.5**2 / 512**2 = 7.5e-5``, rounded
-    #: up so that disc passes and anything larger does not.  It is a yield
-    #: trade and the yield is the thing to watch: the startup line reports how
-    #: many stamps the cut held back before the first step runs.
+    #: ``max_frac_saturated`` is set at the 5 px disc itself --
+    #: ``pi * 2.5**2 / 512**2 = 7.5e-5``, rounded up so that disc passes and
+    #: anything larger does not.  It is a yield trade and the yield is the
+    #: thing to watch: the startup line reports how many stamps the cut held
+    #: back before the first step runs.
+    #:
+    #: ``max_frac_interpolated`` was the same number and is now 1%, which
+    #: leaves the star to the saturation cut.  In a Euclid set the column is
+    #: the fraction of pixels the extraction replaced (cosmic-ray holes and
+    #: crosstalk streaks, ``euclid.quality``): a mended streak is 0.7% of a
+    #: stamp and a cluster of filled holes 0.02%, so 8e-5 dropped exactly the
+    #: stamps the mending was for.  The Euclid extraction rejects a streak
+    #: over 1% itself (``max_ghost_fill``).
     max_frac_saturated: float | None = 8e-5
-    max_frac_interpolated: float | None = 8e-5
+    max_frac_interpolated: float | None = 0.01
     native_size: int = 512  # pixels cut from the coadd
     out_size: int = 128  # the training grid, in pooled pixels
     pool_factor: int = 2

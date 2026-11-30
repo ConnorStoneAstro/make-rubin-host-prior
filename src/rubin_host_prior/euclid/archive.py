@@ -196,7 +196,12 @@ def host_adql(tile_index: int, survey: str, cuts: EuclidHostCuts) -> str:
 
 
 def select_hosts(table, cuts: EuclidHostCuts):
-    """The cuts ADQL is a poor fit for: a NULL that must pass, and bit tests."""
+    """The cuts ADQL is a poor fit for: a NULL that must pass, and bit tests.
+
+    Returned sorted by ``object_id``.  The archive promises no row order and
+    does not keep one between two runs of the same query, and the walk
+    shuffles what it is given: without the sort a seed fixes nothing.
+    """
     keep = np.ones(len(table), dtype=bool)
     if cuts.max_point_like_prob is not None:
         p = table["point_like_prob"].to_numpy(dtype=float)
@@ -204,7 +209,7 @@ def select_hosts(table, cuts: EuclidHostCuts):
     if cuts.quality_mask:
         q = table["det_quality_flag"].to_numpy(dtype=np.int64)
         keep &= (q & cuts.quality_mask) == 0
-    return table[keep].reset_index(drop=True)
+    return table[keep].sort_values("object_id").reset_index(drop=True)
 
 
 def tile_hosts(tile_index: int, survey: str, cuts: EuclidHostCuts,

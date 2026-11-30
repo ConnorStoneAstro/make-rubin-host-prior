@@ -133,43 +133,59 @@ class EuclidPatchCuts:
     a plane left out is recorded and not gated.
 
     **Only gate on planes that mark a defect in the mosaic.**  The mosaic's
-    flags are the OR over every input exposure, so ``COSMIC`` is set on 14-30%
-    of all pixels -- wherever any one exposure took a hit that the stack then
-    rejected -- and a tolerance on it keeps nothing.  ``SAT`` and ``OVRCOL``
-    are the planes that follow a saturated star, because a star saturates in
-    every exposure.
+    flags are the OR over every input exposure, so a plane that marks
+    something transient counts exposures: ``COSMIC`` is on 14-30% of a wide
+    stamp and 76-98% of a deep one, and ``SAT`` and ``OVRCOL`` are mostly
+    cosmic rays too (0.02-0.15% wide, 0.3-2% deep), each a hit that saturated
+    in one exposure and that the stack then rejected.  Tolerances on those two
+    were here once; they threw out a third of clean wide stamps at random and
+    every deep one.  A saturated *star* is found from its core instead
+    (``max_saturated_core``), which means the same thing at any depth.
+    ``euclid.quality`` has the measurements.
     """
 
-    #: Fraction of the whole stamp, per plane.  Measured on 384 px blocks of
-    #: tile 102024491: a 12 mag star sets SAT on 2.1% and a 14 mag star on
-    #: 0.35%, a 17.5 mag star (which looks like a star and nothing worse) on
-    #: none.  0.0005 of a 512 px stamp is 131 pixels.
+    #: Fraction of the whole stamp, per plane.  ``GHOST`` is the optical ghost
+    #: of a bright star, which over the wide survey's four dithers stays where
+    #: it is and survives the stack.  **Not for the deep survey**: there the
+    #: plane is the OR of forty positions, up to 27% of a stamp with nothing
+    #: to see under it (``euclid_extraction_deep.yaml`` empties both).
     max_plane_fraction: dict[str, float] = field(default_factory=lambda: {
-        "SAT": 0.0005,
-        "OVRCOL": 0.0005,
         "GHOST": 0.01,
     })
     #: Same, over the central region.
     max_inner_plane_fraction: dict[str, float] = field(default_factory=lambda: {
-        "SAT": 0.0,
-        "OVRCOL": 0.0,
         "GHOST": 0.0,
     })
     #: Linear fraction of the stamp treated as "inner".
     inner_fraction: float = 0.34
 
-    #: A no-data hole of at most this many connected pixels is filled with the
-    #: mean of its valid neighbours; a larger one is left and counted.  Unlike
-    #: DP2 the mosaic says exactly where its holes are -- the RMS map holds
-    #: 1e16 and the image an exact zero -- and they come in two kinds: single
-    #: pixels where every exposure took a cosmic ray, about one per 384 px
-    #: block, and the cores of saturated stars, 77 px at 14 mag and 345 px at
-    #: 12.  Filling the first kind is what lets ``max_no_data`` stay at zero
-    #: and mean "no saturated core".  0 fills nothing.
-    fill_holes_up_to: int = 4
+    #: Fraction of the stamp inside a saturated core: a no-data hole whose
+    #: pixels carry ``SAT``, which is a star that saturated in every exposure.
+    #: 11 px for one just over the limit, 77-345 px at 14-12 mag.  Never
+    #: filled, whatever ``fill_holes_up_to`` says.
+    max_saturated_core: float = 0.0
+
+    #: Any other no-data hole of at most this many connected pixels is filled
+    #: with the mean of its valid neighbours; a larger one is left and counted.
+    #: These are cosmic rays where every exposure that covered the pixel took
+    #: one: single pixels in ordinary sky, clusters of five to fourteen holes
+    #: of 3-31 px where the dithers leave one exposure deep.  0 fills nothing.
+    fill_holes_up_to: int = 40
     #: No-data pixels left after the fill, as a fraction of the stamp.
     max_no_data: float = 0.0
     max_inner_no_data: float = 0.0
+
+    #: Fill the dark part of a crosstalk ghost -- the negative print of a
+    #: saturated star's bleed trail in another quadrant, a thin dark line with
+    #: nothing bright near it -- from its neighbours.  Flagged pixels
+    #: (``SATXTALKGHOST``) whose 3x3 mean is below minus this many sky sigma
+    #: start a streak, which is followed along the flagged line down to a third
+    #: of that (``quality.crosstalk_streak``).  None leaves ghosts alone.
+    ghost_fill_sigma: float | None = 1.5
+    #: Fraction of the stamp that may be filled that way; more is a rejection
+    #: (``crosstalk_ghost``).  The streak this was built on is 0.7%.  0.0
+    #: rejects every stamp with a streak instead of mending it.
+    max_ghost_fill: float = 0.01
 
     #: Ratio of the highest to the lowest block variance floor, from the RMS
     #: map.  The dither pattern leaves strips covered by fewer exposures;
@@ -192,7 +208,10 @@ class EuclidPatchCuts:
             "frac_tol": dict(self.max_plane_fraction),
             "inner_frac_tol": dict(self.max_inner_plane_fraction),
             "inner_fraction": self.inner_fraction,
+            "max_saturated_core": self.max_saturated_core,
             "fill_holes_up_to": self.fill_holes_up_to,
+            "ghost_fill_sigma": self.ghost_fill_sigma,
+            "max_ghost_fill": self.max_ghost_fill,
             "max_no_data": self.max_no_data,
             "max_inner_no_data": self.max_inner_no_data,
             "max_variance_step": self.max_variance_step,

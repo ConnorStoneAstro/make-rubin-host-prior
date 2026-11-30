@@ -145,7 +145,28 @@ downloaded); then the image, RMS and flag planes are fetched to
 `tiles.cache_dir` (default `$PSCRATCH/euclid_tiles`), memory-mapped, sliced, and
 deleted unless `tiles.keep` is set. A wide tile is three 1.47 GB files and
 holds about 300 hosts at I_E < 20, r_eff > 1"; a deep tile is three 0.42 GB
-files. `survey: wide` or `survey: deep` chooses between them.
+files and holds 40-150. `euclid_extraction.yaml` is the wide survey and
+`euclid_extraction_deep.yaml` the deep one; they differ in `survey`, `out`,
+the tile list, and the plane tolerances, which do not transfer (below).
+
+**A large run is better split**, as the DP2 one is:
+
+```bash
+for k in $(seq 0 7); do
+    python scripts/extract_euclid_patches.py --config euclid_extraction_deep.yaml --part $k --of 8
+done
+python scripts/merge_parts.py --out data/euclid_hosts_deep --repack 1024
+```
+
+The manifest is written when a run ends and the loader will not read shards
+without it, so a single job that dies on its last tile -- the wall clock, a
+transfer that fails six times, a flag bit the dictionary does not name -- has
+nothing to show for the rest. Part `k` walks the tiles at positions `k, k+n,
+...` of the shuffled order, takes `n_stamps / n` as its share and writes
+`<out>/parts/k`; one that failed is run again by itself, and `merge_parts.py`
+assembles whichever parts have finished. Parts may run at once or one after
+another. They never produce the same host twice, because the catalogue gives
+each object to exactly one tile.
 
 What differs from the DP2 set, and is recorded in every shard:
 
@@ -153,14 +174,31 @@ What differs from the DP2 set, and is recorded in every shard:
 |---|---|---|
 | pixel | 0.2" | 0.1" |
 | units on disk | nJy | ADU/s; converted with each file's `MAGZERO` |
-| no-data | no sentinel, so gated on a fraction | exact (RMS 1e16, image 0); small holes filled, the rest gated |
-| masks | named planes, one per defect | VIS flags OR-ed over exposures, so only `SAT`, `OVRCOL`, `GHOST` mark a defect of the stack |
-| `sky_noise` | sqrt of the median variance | median of the RMS map, about 1.45x the pixel scatter |
+| no-data | no sentinel, so gated on a fraction | exact (RMS 1e16, image 0); cosmic-ray holes filled, the rest gated |
+| masks | named planes, one per defect | VIS flags OR-ed over exposures, so a plane's fraction grows with depth |
+| saturated star | the `SATURATED` plane | a no-data hole that carries `SAT` |
+| `sky_noise` | sqrt of the median variance | median of the RMS map, 1.5x the pixel scatter |
 
 *Both sets store flux in nJy and are background-subtracted as delivered.
-`sky_noise` is per native pixel. The 1.45 is measured on tile 102024491 and
-comes from bilinear resampling; the loader's measured `pooled_noise_ratio`
+`sky_noise` is per native pixel. The 1.5 is what bilinear resampling does to
+white noise, and is what the mosaics measure; the loader's measured `pooled_noise_ratio`
 absorbs it.*
+
+**The flags count exposures, not defects.** A mosaic pixel carries a flag if
+any input exposure had it, so `SAT` is mostly cosmic rays that saturated in
+one exposure and that the stack rejected: 0.02-0.15% of a wide stamp (four
+exposures), 0.3-2% of a deep one (about forty). A star is found from what the
+OR cannot fake: a hole where *every* exposure was saturated. `GHOST` is gated
+for the wide survey only, for the same reason. Two things are mended rather
+than rejected, both by a Gaussian-weighted mean of the pixels around them:
+cosmic-ray holes up to `fill_holes_up_to` pixels, and the dark part of a
+crosstalk ghost (`SATXTALKGHOST`), a thin negative line about one wide stamp
+in fifty has. Each replaced pixel then gets a draw of sky noise, with the
+scatter and neighbour correlation the resampled mosaic has (2/3 of the RMS
+map, and 1/4), so a mended streak is not a band of noiseless sky.
+`diag_frac_INTERPOLATED` is the fraction replaced, both kinds; the loader's
+`patch.max_frac_interpolated` is 1% so that a mended streak (0.7% of the
+stamp) is kept.
 
 The loader reads the result unchanged with `patch.pool_factor: 1`. The band is
 `vis`, the last entry of `BANDS`. `euclid/quality.py` has the flag dictionary

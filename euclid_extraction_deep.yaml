@@ -1,0 +1,98 @@
+# The deep-survey twin of euclid_extraction.yaml.  It differs in four places:
+# survey, out, tiles.indices, and the two plane tolerances under patches.
+#
+#   python scripts/extract_euclid_patches.py --config euclid_extraction_deep.yaml
+#
+# The script has no defaults of its own, and a key this file does not recognise
+# is an error.  Needs astropy and requests; no LSST stack and no token.
+
+out: data/euclid_hosts_deep
+
+# wide: the Wide Survey, about 1,900 deg^2 at single-pass depth, in 32' tiles
+#       of 19200 px (three 1.47 GB files each).
+# deep: the deep fields, about 77 deg^2 with more visits and so less noise, in
+#       17' tiles of 10200 px (three 0.42 GB files each).
+# To compare the two, run once with each and a different `out`.
+survey: deep
+
+# Which mosaics to draw from.  indices: null walks every tile of the survey --
+# inside the cone, if one is given -- in an order shuffled by run.seed, and
+# stops when run.n_stamps is reached.  A tile with no hosts is not downloaded.
+#
+# A deep tile holds 40-150 hosts under the cuts below and nearly all of them
+# pass the gate (54 of 55 on tile 101286244), so 100 cutouts is two tiles.
+tiles:
+  indices: null
+  ra: null
+  dec: null
+  radius_deg: null
+  cache_dir: null        # null is $PSCRATCH/euclid_tiles
+  keep: false            # delete each tile's files once it has been cut
+
+# 512 px is 51.2 arcsec.  Stamps are centred on the host; the loader does the
+# decentring, within native_size minus its crop.
+stamps:
+  native_size: 512
+  patches_per_shard: 1024
+
+run:
+  n_stamps: 100
+  seed: 0
+  prefix: patches
+
+# Which catalogue rows may become hosts.  Magnitude is I_E from the VIS Sersic
+# fit and size is that fit's half-light radius.  The first six are compiled
+# into the ADQL; the last two run locally (a missing point_like_prob must
+# pass, and the quality flag is a bit test).
+#
+# reject_quality names bits of det_quality_flag: bad_pixels, blended,
+# saturated, border, vis_star_mask, nir_star_mask, within_extended,
+# deblend_skipped.
+hosts:
+  max_mag: 20.0
+  min_mag: 10.0
+  min_reff_arcsec: 1.0
+  max_reff_arcsec: 50.0
+  max_sersic_index: 5.5
+  max_spurious_prob: 0.7
+  max_point_like_prob: 0.5
+  reject_quality: [saturated, border, vis_star_mask, within_extended]
+  dedupe_radius_arcsec: 0.5
+
+# Which stamps survive, given the pixels.  Plane names are ESA's VIS flag
+# names; euclid/quality.py has the list and what each looks like on a mosaic.
+#
+# A saturated star is a no-data hole whose pixels carry SAT: every exposure
+# saturated there.  It is never filled and max_saturated_core gates it.  The
+# SAT plane by itself is not a star cut and should not go under the plane
+# tolerances: the mosaic's flags are the OR over its exposures, so SAT and
+# OVRCOL are mostly cosmic rays that saturated in one exposure (0.02-0.15% of
+# every wide stamp, 0.3-2% of every deep one), and COSMIC is on 14-30% (wide)
+# or 76-98% (deep).  STARSIGNAL (the halo and spikes of every Gaia star) can
+# go there to cut on how much of a stamp a star owns; it is recorded either way.
+#
+# Two things are mended instead of rejected, each pixel becoming a weighted
+# mean of the valid pixels around it plus a draw of sky noise (seeded by
+# run.seed and the host's id):
+#   - other no-data holes, which are cosmic rays in every exposure that covered
+#     the pixel: lone pixels, and clusters of 3-31 px holes where the dithers
+#     leave one exposure deep;
+#   - the dark part of a crosstalk ghost (SATXTALKGHOST): a thin negative line
+#     with nothing bright near it, in about one wide stamp in fifty.
+# diag_frac_INTERPOLATED in the manifest is the fraction replaced, both kinds.
+patches:
+  # No plane tolerances.  A deep mosaic is about forty exposures and its flags
+  # are the OR over all of them: GHOST covers up to 27% of a stamp with nothing
+  # to see under it, and SAT is on 0.3-2% of every stamp from cosmic rays.
+  max_plane_fraction: {}
+  max_inner_plane_fraction: {}
+  inner_fraction: 0.34
+  max_saturated_core: 0.0   # a no-data hole flagged SAT: a saturated star
+  fill_holes_up_to: 40      # other holes (cosmic rays) up to this many px are filled
+  max_no_data: 0.0
+  max_inner_no_data: 0.0
+  ghost_fill_sigma: 1.5     # fill the dark part of a crosstalk ghost; null leaves it
+  max_ghost_fill: 0.01      # more of the stamp than this rejects it; 0.0 rejects any
+  max_variance_step: null
+  min_centre_sigma: 2.0
+  max_peaks: null           # the peak counter does not transfer to 0.1" pixels
