@@ -108,6 +108,11 @@ def parser() -> argparse.ArgumentParser:
                    help="largest sky noise a cutout may have and still be "
                         "shown, nJy per native pixel (patch.max_sky_noise). "
                         "Omit to use the config's own value (null: no cut)")
+    p.add_argument("--min-bright-fraction", type=float, default=None,
+                   help="least fraction of a training crop's pixels above 3 "
+                        "sky sigma, for a crop that does not contain the "
+                        "stamp centre (patch.min_bright_fraction). Omit to "
+                        "use the config's own value (null: no test)")
     p.add_argument("--out-size", type=int, default=None,
                    help="pooled training patch size; omit to use the config's "
                         "own value. nominal_crop follows as out_size x "
@@ -164,6 +169,8 @@ def main() -> None:
         config.patch.out_size = args.out_size
     if args.max_sky_noise is not None:
         config.patch.max_sky_noise = args.max_sky_noise
+    if args.min_bright_fraction is not None:
+        config.patch.min_bright_fraction = args.min_bright_fraction
     if args.softening_sigma is not None:
         config.transform.softening_sigma = args.softening_sigma
     if args.min_shift_native is not None:

@@ -216,6 +216,19 @@ python scripts/prepare_config.py --shards data/euclid_hosts_deep/shards \
 At 2.5 that takes the edges and keeps Fornax. The "local sky noise" panel of
 `hosts.png` shows where a set's own break is.
 
+A 512 px stamp is much larger than most hosts, so that a large one keeps its
+outskirts, and of the positions a 128 px crop can take in it one in nine
+holds the host. The rest are whatever is around it, and half of those are sky
+with a few faint points. `patch.min_bright_fraction` makes the loader draw a
+crop again unless it contains the stamp centre or at least that fraction of
+its pixels are above 3 sigma of the cutout's sky noise (`--min-bright-fraction
+0.03` to `prepare_config.py`; no default, for the same reason). On 84 deep
+stamps, 3% is where a crop starts to hold a resolved galaxy rather than
+points: it keeps 47% of the crops without the host, 2.2 draws per stamp. The
+test is in sky sigma, so it is harder to pass in shallower data: 26% of
+Fornax's crops without the host pass at 3%, against 50-65% in the other two
+fields.
+
 The loader reads the result unchanged with `patch.pool_factor: 1`. The band is
 `vis`, the last entry of `BANDS`. `euclid/quality.py` has the flag dictionary
 and what each plane looks like on a mosaic; `summary.json` reports percentiles

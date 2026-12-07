@@ -23,6 +23,11 @@ from ..config import BANDS, Config
 from .augment import random_dihedral
 from .diagnostics import correlation_length
 from .pooling import pool_to_training_grid
+
+#: What "bright" means to ``patch.min_bright_fraction``: a pooled pixel more
+#: than this many of its cutout's pooled sky sigma above zero.  Pure noise puts
+#: 0.13% of pixels there.
+BRIGHT_SIGMA: float = 3.0
 from .repair import fill_batch
 from .shards import ShardSet
 from .transform import LogFluxTransform
@@ -210,6 +215,9 @@ class PatchDataset:
                             else None))
         #: What the last batch's despeckler took, for the same reason.
         self._last_despeckle: dict = {}
+        #: How many crop positions the last batch drew, and how many stamps
+        #: ran out of tries, when ``patch.min_bright_fraction`` is on.
+        self._last_crops: dict = {"n_stamps": 0, "n_draws": 0, "n_gave_up": 0}
         #: What the last batch's no-data fill touched.  A report rather than
         #: state: if a future release writes its holes with a value the
         #: detector does not know, every count here stays zero, and that is
@@ -386,15 +394,30 @@ class PatchDataset:
         translate: bool,
         scale_jitter: float,
         out_size: int | None = None,
+        sky_noise: np.ndarray | None = None,
     ) -> np.ndarray:
         """Pooled flux in nJy, before the log transform.
 
         Takes stamps rather than indices, because the shard pool has native
         stamps to hand and no global index to offer: it holds whole shards and
         draws rows out of them.
+
+        With ``patch.min_bright_fraction`` set and ``translate`` on, each
+        stamp's crop is drawn until it holds the host or enough bright pixels
+        (``pooling.pool_to_training_grid``), which needs ``sky_noise`` to say
+        what bright is.  How many draws that took goes to ``_last_crops``.
         """
         p = self.config.patch
         out_size = p.out_size if out_size is None else out_size
+        bright = None
+        self._last_crops = {"n_stamps": len(stamps), "n_draws": 0, "n_gave_up": 0}
+        if translate and p.min_bright_fraction is not None:
+            if sky_noise is None:
+                raise ValueError(
+                    "patch.min_bright_fraction is set, and a crop cannot be "
+                    "tested against it without each stamp's sky_noise. Pass "
+                    "sky_noise, or set min_bright_fraction to None.")
+            bright = BRIGHT_SIGMA * self.pooled_sky_noise(sky_noise).ravel()
         if self.config.transform.fill_no_data:
             # Before pooling, not after: a dead pixel averaged into its
             # neighbours would smear the hole over the whole pooled cell rather
@@ -411,6 +434,9 @@ class PatchDataset:
                 scale_jitter=scale_jitter,
                 max_translate=p.shift_bounds_native[1],
                 min_translate=p.shift_bounds_native[0],
+                bright_above=None if bright is None else float(bright[i]),
+                min_bright_fraction=p.min_bright_fraction or 0.0,
+                report=self._last_crops,
             )
         return out
 
@@ -497,6 +523,7 @@ class PatchDataset:
             translate=augment and aug.translate,
             scale_jitter=aug.scale_jitter if augment else 0.0,
             out_size=out_size,
+            sky_noise=sky_noise,
         )
         x = self.to_log_space(x, sky_noise)
         if augment and aug.dihedral:

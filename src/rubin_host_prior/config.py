@@ -722,6 +722,23 @@ class PatchConfig:
     #: (RMS map at nine points in each of 90 tiles).  At 2.5 the cut takes the
     #: edges and leaves Fornax, whose sky sits 0.6-0.9 above the others'.
     max_sky_noise: float | None = None
+    #: The least fraction of a training crop's pixels that must be above
+    #: ``BRIGHT_SIGMA`` (3) of that cutout's pooled sky noise, for a crop that
+    #: does not contain the stamp centre; None is no test.  A crop that
+    #: contains the centre always passes, because that is where the host is.
+    #:
+    #: A stamp is cut large so that a large galaxy keeps its outskirts, and
+    #: most hosts are much smaller than it: of the positions a 128 px crop can
+    #: take in a 512 px stamp, one in nine holds the host, and the rest are
+    #: whatever is around it.  This is what stops the prior being taught that
+    #: a scene is mostly sky.  ``pooling.pool_to_training_grid`` has how the
+    #: draw is made; it is a property of the *crop*, so no stamp is lost to
+    #: it and ``n_rejected`` does not count it.
+    #:
+    #: None here for the reason ``max_sky_noise`` is: the fraction that
+    #: separates "something there" from "nothing there" depends on the depth,
+    #: the pixel scale and the crop.
+    min_bright_fraction: float | None = None
     native_size: int = 512  # pixels cut from the coadd
     out_size: int = 128  # the training grid, in pooled pixels
     pool_factor: int = 2
@@ -764,6 +781,11 @@ class PatchConfig:
                 f"native_size ({self.native_size}) must be >= nominal_crop "
                 f"({self.out_size} * {self.pool_factor} = {self.nominal_crop})"
             )
+        if (self.min_bright_fraction is not None
+                and not 0 < self.min_bright_fraction <= 1):
+            raise ValueError(
+                f"min_bright_fraction must be in (0, 1], or None for no test; "
+                f"got {self.min_bright_fraction}")
         if self.max_sky_noise is not None and not self.max_sky_noise > 0:
             raise ValueError(
                 f"max_sky_noise must be > 0 nJy, or None for no cut; got "

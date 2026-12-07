@@ -1699,6 +1699,115 @@ def test_the_pool_also_applies_the_cut(tmp_path):
         ds.close()
 
 
+def _stamp_with_a_host_and_a_neighbour(h=96):
+    """Dark, but for a 2x2 marker on the stamp centre and a bright block in
+    one corner.  The marker is the host: too small to pass a fraction test,
+    so a crop holding it passes only because it holds the centre."""
+    a = np.zeros((h, h), dtype=np.float32)
+    a[h // 2 - 1:h // 2 + 1, h // 2 - 1:h // 2 + 1] = 5.0
+    a[4:34, 4:34] = 10.0
+    return a
+
+
+def test_a_crop_holds_the_host_or_enough_bright_pixels():
+    """A stamp is cut far larger than most hosts, so most positions of a crop
+    in it are sky.  With ``bright_above`` set a position is kept only if the
+    crop contains the stamp centre or enough of it is bright."""
+    a = _stamp_with_a_host_and_a_neighbour()
+    kw = dict(out_size=16, pool_factor=1, translate=True)
+
+    def kinds(n, **extra):
+        rng = np.random.default_rng(0)
+        report = {}
+        held = bright = neither = 0
+        for _ in range(n):
+            out = pool_to_training_grid(a, rng=rng, report=report, **kw, **extra)
+            assert out.shape == (16, 16)
+            if (out == 5.0).sum() == 4:
+                held += 1
+            elif np.mean(out > 1.0) >= 0.2:
+                bright += 1
+            else:
+                neither += 1
+        return held, bright, neither, report
+
+    # Left alone, most crops are neither -- which is what there is to fix.
+    held, bright, neither, report = kinds(300)
+    assert neither > 150 and held > 0 and bright > 0
+    assert report == {}
+
+    held, bright, neither, report = kinds(300, bright_above=1.0,
+                                          min_bright_fraction=0.2)
+    assert neither == 0
+    assert held > 30 and bright > 30        # both ways in are used
+    assert report["n_draws"] > 300 and report.get("n_gave_up", 0) == 0
+
+    # Not drawn, not searched: the centred crop is what it always was.
+    still = pool_to_training_grid(a, out_size=16, pool_factor=1,
+                                  bright_above=1.0, min_bright_fraction=0.2)
+    assert np.array_equal(still, pool_to_training_grid(a, out_size=16,
+                                                       pool_factor=1))
+
+
+def test_a_stamp_with_nowhere_to_go_gets_its_brightest_try():
+    """Held off the centre by ``min_translate`` and asked for more bright
+    pixels than any crop has, the search ends and says that it did."""
+    from rubin_host_prior.data.pooling import CROP_TRIES
+
+    a = _stamp_with_a_host_and_a_neighbour()
+    report = {}
+    out = pool_to_training_grid(
+        a, out_size=16, pool_factor=1, rng=np.random.default_rng(0),
+        translate=True, min_translate=30, bright_above=1.0,
+        min_bright_fraction=2.0, report=report)
+    assert report == {"n_draws": CROP_TRIES, "n_gave_up": 1}
+    # 64 draws over a stamp with a tenth of itself bright: one of them found it
+    assert np.mean(out > 1.0) > 0
+
+
+def test_the_loader_draws_crops_until_one_passes(tmp_path):
+    """``patch.min_bright_fraction`` reaches the draw through the loader, with
+    bright meaning three of that cutout's own pooled sky sigma."""
+    d = tmp_path / "out" / "shards"
+    d.mkdir(parents=True)
+    write_synthetic_shards(d, n_patches=16, native_size=72, patches_per_shard=16,
+                           seed=0)
+    ss = ShardSet.from_dir(d)
+
+    def dataset(fraction):
+        config = Config(energy=TINY_ENERGY, patch=PatchConfig(
+            native_size=72, out_size=12, pool_factor=1,
+            min_bright_fraction=fraction))
+        config.transform.softening = 5.0
+        config.transform.pooled_noise_ratio = 1.0
+        return PatchDataset.from_shards(
+            ss, config, LogFluxTransform.from_config(config.transform),
+            max_in_memory_gb=16.0)
+
+    idx = np.arange(16)
+    off, on = dataset(None), dataset(0.5)
+    try:
+        off.make_batch(idx, rng=np.random.default_rng(0))
+        assert off._last_crops == {"n_stamps": 16, "n_draws": 0, "n_gave_up": 0}
+        on.make_batch(idx, rng=np.random.default_rng(0))
+        assert on._last_crops["n_stamps"] == 16
+        assert on._last_crops["n_draws"] > 16          # some were drawn again
+        # Unaugmented there is no draw, so nothing to search and no change.
+        assert np.array_equal(on.make_batch(idx, augment=False),
+                              off.make_batch(idx, augment=False))
+        assert on._last_crops["n_draws"] == 0
+        # Bright is in units of the cutout's noise; without it, refuse.
+        with pytest.raises(ValueError, match="sky_noise"):
+            on.batch_from_stamps(on._native_stamps(idx),
+                                 rng=np.random.default_rng(0))
+    finally:
+        off.close()
+        on.close()
+
+    with pytest.raises(ValueError, match="min_bright_fraction"):
+        PatchConfig(min_bright_fraction=0.0)
+
+
 def _noisy_rows(shard_dir, every=4, factor=10.0):
     """Give every ``every``-th shard row ``factor`` times the largest sky noise
     in the set.  Returns those rows and a limit that separates them."""

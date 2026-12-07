@@ -337,7 +337,7 @@ def test_no_script_decides_a_config_value_for_itself():
     """
     must_defer = {
         "prepare_config.py": ("softening_sigma", "pool_factor", "out_size",
-                              "max_sky_noise"),
+                              "max_sky_noise", "min_bright_fraction"),
         "train.py": ("steps", "batch_size", "lr", "n_layers", "out_sizes",
                      "n_checkpoints", "n_samples", "eval_every", "eval_size"),
         "sample.py": ("n", "size", "steps"),

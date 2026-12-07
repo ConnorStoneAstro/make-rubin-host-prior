@@ -116,6 +116,13 @@ def _annulus_offset(
     return d, d
 
 
+#: How many crop positions are drawn for one stamp before the search for an
+#: interesting one stops.  With the whole stamp to wander over, one position
+#: in nine holds the host (a 128 px crop of 512), so sixty-four draws miss
+#: all of those once in two thousand.
+CROP_TRIES: int = 64
+
+
 def pool_to_training_grid(
     native: np.ndarray,
     out_size: int,
@@ -125,6 +132,9 @@ def pool_to_training_grid(
     scale_jitter: float = 0.0,
     max_translate: int | None = None,
     min_translate: int = 0,
+    bright_above: float | None = None,
+    min_bright_fraction: float = 0.0,
+    report: dict | None = None,
 ) -> np.ndarray:
     """Native stamp(s) -> ``out_size`` training image(s).
 
@@ -157,6 +167,20 @@ def pool_to_training_grid(
     ``min_translate`` is clipped to the room the stamp has; ``PatchConfig``
     checks the configured value against the reference size and says so there,
     where the number can be fixed.
+
+    ``bright_above`` (nJy, on the training grid) turns on the search for a
+    crop with something in it.  A stamp is cut much larger than most hosts so
+    that a large one keeps its outskirts, which leaves most positions of a
+    small one's stamp holding sky and a few faint points.  A drawn position is
+    kept if the crop **contains the stamp centre**, where the host is, or if
+    at least ``min_bright_fraction`` of its pooled pixels are above
+    ``bright_above``; otherwise another is drawn.  Rejection from a uniform
+    draw, so what comes out is uniform over the positions that pass -- a
+    stamp filled by its galaxy still uses all of itself, and a stamp with one
+    small host is shown where that host is.  After ``CROP_TRIES`` draws with
+    none passing, the brightest of them is used.  Only with ``translate``: a
+    crop that is not drawn has nowhere else to go.  ``report``, if given, has
+    its ``n_draws`` and ``n_gave_up`` counts added to.
 
     **There is no context border.**  There used to be: valid convolutions gave
     a correct score only ``2R`` pixels inside the input, so the loader carried
@@ -194,23 +218,50 @@ def pool_to_training_grid(
         room = min(room, 2 * max(max_translate, 0))
     half = room // 2
     min_translate = min(max(int(min_translate), 0), half)
-    if translate and room > 0:
-        if rng is None:
-            raise ValueError("translate requires an rng")
+    centre_shift = (h - size - room) // 2
+
+    def draw() -> tuple[int, int]:
         if min_translate > 0:
             dy, dx = _annulus_offset(rng, half, min_translate)
-            y0, x0 = half + dy, half + dx
-        else:
-            y0 = int(rng.integers(0, room + 1))
-            x0 = int(rng.integers(0, room + 1))
-    else:
-        d = diagonal_offset(half, min_translate)
-        y0 = x0 = room // 2 + d
-    centre_shift = (h - size - room) // 2
-    y0 += centre_shift
-    x0 += centre_shift
+            return half + dy + centre_shift, half + dx + centre_shift
+        y0 = int(rng.integers(0, room + 1))
+        x0 = int(rng.integers(0, room + 1))
+        return y0 + centre_shift, x0 + centre_shift
 
-    patch = crop(native, size, y0, x0)
-    if size == nominal:
-        return block_mean(patch, pool_factor)
-    return area_resample(patch, out_size)
+    def pooled(y0: int, x0: int) -> np.ndarray:
+        patch = crop(native, size, y0, x0)
+        if size == nominal:
+            return block_mean(patch, pool_factor)
+        return area_resample(patch, out_size)
+
+    if not (translate and room > 0):
+        d = diagonal_offset(half, min_translate)
+        return pooled(room // 2 + d + centre_shift, room // 2 + d + centre_shift)
+    if rng is None:
+        raise ValueError("translate requires an rng")
+    if bright_above is None:
+        return pooled(*draw())
+
+    if native.ndim != 2:
+        raise ValueError(
+            f"the search for a crop with something in it takes one stamp at "
+            f"a time, got shape {native.shape}")
+    best, best_fraction = None, -1.0
+    for n in range(1, CROP_TRIES + 1):
+        y0, x0 = draw()
+        out = pooled(y0, x0)
+        # The stamp's centre is the point h/2 with pixel edges on integers,
+        # and the crop covers [y0, y0 + size).
+        holds_host = y0 < h / 2 < y0 + size and x0 < w / 2 < x0 + size
+        fraction = float(np.mean(out > bright_above))
+        if holds_host or fraction >= min_bright_fraction:
+            best = out
+            break
+        if fraction > best_fraction:
+            best, best_fraction = out, fraction
+    else:
+        if report is not None:
+            report["n_gave_up"] = report.get("n_gave_up", 0) + 1
+    if report is not None:
+        report["n_draws"] = report.get("n_draws", 0) + n
+    return best
